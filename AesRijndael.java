@@ -1,13 +1,20 @@
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.*;
+import java.util.Arrays;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 public class AesRijndael {
@@ -503,10 +510,57 @@ public class AesRijndael {
         boolean ok = (shaExpected == null) || shaExpected.equalsIgnoreCase(shaActual);
 
         Path finalOut = outPath;
-        if (originalName != null) {
+
+        if (isArchive) {
+            Path targetDir;
+            if (outPath == null) {
+                targetDir = Files.createTempDirectory("aes_unzip_");
+            } else if (Files.exists(outPath) && Files.isDirectory(outPath)) {
+                targetDir = outPath;
+            } else {
+                Path parent = outPath == null ? Paths.get(".") : outPath.getParent();
+                if (parent == null) parent = Paths.get(".");
+                String dirName = (originalName != null && !originalName.isEmpty())
+                        ? originalName
+                        : (outPath != null && outPath.getFileName() != null ? outPath.getFileName().toString() : "unzipped");
+                targetDir = parent.resolve(dirName);
+            }
+
+            if (!Files.exists(targetDir)) Files.createDirectories(targetDir);
+
+
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(plain))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    Path entryPath = targetDir.resolve(ze.getName()).normalize();
+                    if (!entryPath.startsWith(targetDir.normalize())) {
+                        throw new IOException("Bad zip entry (Zip Slip): " + ze.getName());
+                    }
+                    if (ze.isDirectory()) {
+                        Files.createDirectories(entryPath);
+                    } else {
+                        Path parentDir = entryPath.getParent();
+                        if (parentDir != null && !Files.exists(parentDir)) Files.createDirectories(parentDir);
+                        Files.copy(zis, entryPath, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    zis.closeEntry();
+                }
+            }
+
+            finalOut = targetDir;
+        } else {
+            if (outPath == null) {
+                if (originalName != null && !originalName.isEmpty()) {
+                    finalOut = Paths.get(originalName);
+                } else {
+                    finalOut = Files.createTempFile("aes_out_", null);
+                }
+            } else {
+                finalOut = outPath;
+            }
+            Files.write(finalOut, plain);
         }
 
-        Files.write(outPath, plain);
         return new DecryptResult(ok, shaActual, shaExpected, isArchive, originalName);
     }
 
